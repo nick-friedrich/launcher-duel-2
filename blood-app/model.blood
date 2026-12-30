@@ -1,0 +1,211 @@
+/// What the launcher shows and what each key does. The window only draws this.
+namespace model
+
+pub const WIDTH: f32 = 680.0
+pub const FIELD_HEIGHT: f32 = 60.0
+pub const ROW_HEIGHT: f32 = 48.0
+pub const PADDING: f32 = 8.0
+pub const EMOJI_COLUMNS: u64 = 10
+pub const EMOJI_ROW_HEIGHT: f32 = 66.0
+pub const EMOJI_ROWS: u64 = 7
+const APP_ROWS: u64 = 7
+const CLIP_ROWS: u64 = 8
+/// Field, separator and the padding around the results.
+const CHROME: f32 = 77.0
+
+@derive(Copy, Eq)
+pub enum Mode { Apps, Clipboard, Emoji }
+
+pub fn Mode.title(m: Mode) -> str {
+    match m { .Apps => "Apps", .Clipboard => "Clipboard History", .Emoji => "Emoji Picker" }
+}
+
+pub fn Mode.placeholder(m: Mode) -> str {
+    match m { .Apps => "Search apps or calculate…", .Clipboard => "Search the clipboard…", .Emoji => "Search emoji…" }
+}
+
+/// Apps, clips and emoji by index.
+@derive(Eq)
+pub enum Item { App(u64), Command(Mode), Answer(str), Clip(u64), Emoji(u64) }
+
+@derive(Copy, Eq)
+pub enum Outcome { Stay, Switched, Hide }
+
+/// What Enter should do. The model decides, the app has the services to do it.
+pub enum Action { Nothing, Open(str), CopyText(str), CopyClip(u64) }
+
+pub struct Emoji { text: str, words: str }
+
+pub struct Model {
+    apps: Vec<apps.App>
+    letters: Vec<Vec<u32>>
+    emoji: Vec<Emoji>
+    clips: Vec<clipboard.Clip> = []
+    items: Vec<Item> = []
+    picked: u64 = 0
+    mode: Mode = .Apps
+    query: str = ""
+}
+
+pub fn new(move found: Vec<apps.App>, emoji: str) -> Model {
+    let letters: Vec<Vec<u32>> = []
+    for a in found { letters.push(search.chars(a.name)) }
+    let list: Vec<Emoji> = []
+    for line in emoji.lines() {
+        let parts = line.split("\t")
+        if parts.len() == 2 { list.push(Emoji { text: parts[0].clone(), words: std.text.lower(parts[1]) }) }
+    }
+    let m = Model { apps: move found, letters: move letters, emoji: move list }
+    m.set_query("")
+    m
+}
+
+pub fn Model.switch(mut m: Model, mode: Mode, clips: Vec<clipboard.Clip>) {
+    m.mode = mode
+    m.clips = clips.clone()
+    m.set_query("")
+}
+
+pub fn Model.set_query(mut m: Model, query: str) {
+    m.query = query.clone()
+    m.picked = 0
+    let out: Vec<Item> = []
+    match m.mode {
+        .Apps => out = m.find_apps()
+        .Clipboard => {
+            let needle = std.text.lower(query.trim())
+            for i in 0..m.clips.len() {
+                let text = match m.clips[i] { .Text(t) => t.clone(), .Image { .. } => m.clips[i].title() }
+                if out.len() < CLIP_ROWS && std.text.lower(text).contains(needle) { out.push(.Clip(i)) }
+            }
+        }
+        .Emoji => {
+            let words = std.text.split_whitespace(std.text.lower(query))
+            for i in 0..m.emoji.len() {
+                let all = true
+                for w in words { if !m.emoji[i].words.contains(w) { all = false } }
+                if all { out.push(.Emoji(i)) }
+            }
+        }
+    }
+    m.items = move out
+}
+
+struct Ranked { item: Item, score: i32 }
+
+fn Model.find_apps(m: Model) -> Vec<Item> {
+    let want = search.wanted(m.query)
+    let ranked: Vec<Ranked> = []
+    if calc.calculate(m.query) is .Some(answer) { ranked.push(Ranked { item: .Answer(answer.clone()), score: std.i32.MAX }) }
+    for mode in [Mode.Clipboard, Mode.Emoji] {
+        if search.score(search.chars(mode.title()), want) is .Some(n) { ranked.push(Ranked { item: .Command(mode), score: n }) }
+    }
+    for i in search.search(m.letters, m.query, APP_ROWS) {
+        if search.score(m.letters[i], want) is .Some(n) { ranked.push(Ranked { item: .App(i), score: n }) }
+    }
+    // A better matching app goes above the commands. Equal scores stay in this order.
+    if want.len() > 0 { ranked.sort_by { a, b => if a.score > b.score { .Less } else if a.score < b.score { .Greater } else { .Equal } } }
+    let out: Vec<Item> = []
+    for r in ranked { if out.len() < APP_ROWS { out.push(r.item.clone()) } }
+    out
+}
+
+/// The panel's height for what it shows now.
+pub fn Model.height(m: Model) -> f32 {
+    match m.mode {
+        .Apps => CHROME + (if m.items.is_empty() { 1u64 } else { m.items.len() }).to_f32() * ROW_HEIGHT
+        .Clipboard => CHROME + CLIP_ROWS.to_f32() * ROW_HEIGHT
+        .Emoji => CHROME + EMOJI_ROWS.to_f32() * EMOJI_ROW_HEIGHT
+    }
+}
+
+pub fn Model.emoji_rows(m: Model) -> u64 { (m.items.len() + EMOJI_COLUMNS - 1) / EMOJI_COLUMNS }
+
+/// Next item in a list, from the last back to the first.
+fn next(picked: u64, count: u64) -> u64 requires picked < count ensures { r => r < count } { if picked + 1 < count { picked + 1 } else { 0 } }
+fn previous(picked: u64, count: u64) -> u64 requires picked < count ensures { r => r < count } { if picked == 0 { count - 1 } else { picked - 1 } }
+/// Moves in the emoji grid, which stops at its edges.
+fn forward(picked: u64, by: u64, count: u64) -> u64 requires picked < count ensures { r => r < count } { if by < count - picked { picked + by } else { picked } }
+fn back(picked: u64, by: u64, count: u64) -> u64 requires picked < count ensures { r => r < count } { if by <= picked { picked - by } else { picked } }
+
+pub fn Model.step(mut m: Model, right: i64, down: i64) {
+    let count = m.items.len()
+    if m.picked >= count { return }
+    m.picked = if m.mode is .Emoji {
+        let by = if down != 0 { EMOJI_COLUMNS } else { 1 }
+        if right > 0 || down > 0 { forward(m.picked, by, count) } else { back(m.picked, by, count) }
+    } else if down > 0 { next(m.picked, count) } else { previous(m.picked, count) }
+}
+
+/// Enter, or a click on the picked item. Switching modes needs the current clips.
+pub fn Model.activate(mut m: Model, clips: Vec<clipboard.Clip>) -> (Outcome, Action) {
+    if m.picked >= m.items.len() { return (.Stay, .Nothing) }
+    match m.items[m.picked].clone() {
+        .Command(mode) => { m.switch(mode, clips); (.Switched, .Nothing) }
+        .App(i) => (.Hide, .Open(m.apps[i].path.clone()))
+        .Answer(text) => (.Hide, .CopyText(text.clone()))
+        .Clip(i) => (.Hide, .CopyClip(i))
+        .Emoji(i) => (.Hide, .CopyText(m.emoji[i].text.clone()))
+    }
+}
+
+/// Escape: back to the apps first, then hide.
+pub fn Model.back(mut m: Model, clips: Vec<clipboard.Clip>) -> Outcome {
+    if m.mode is .Apps { return .Hide }
+    m.switch(.Apps, clips)
+    .Switched
+}
+
+fn sample() -> Model {
+    let found: Vec<apps.App> = []
+    for n in ["Emacs", "Safari", "System Settings"] { found.push(apps.App { name: n.clone(), path: "" }) }
+    let emoji = ""
+    for i in 0..25u64 { emoji.push("$i\tface $i\n") }
+    new(move found, emoji)
+}
+
+test "answers come first and shrink the panel" {
+    let m = sample()
+    let full = m.height()
+    m.set_query("6*7")
+    assert m.items.len() == 1
+    assert m.items[0] == .Answer("42")
+    assert m.height() < full
+}
+
+test "a better app goes above a command" {
+    let m = sample()
+    m.set_query("em")
+    assert m.items[0] == .App(0)
+    m.set_query("emoji")
+    assert m.items[0] == .Command(.Emoji)
+}
+
+test "commands switch and escape goes back" {
+    let m = sample()
+    let clips: Vec<clipboard.Clip> = [.Text("Oat milk"), .Text("Lemons")]
+    let (o, _) = m.activate(clips)
+    assert o == .Switched
+    assert m.mode == .Clipboard
+    m.set_query("oat")
+    assert m.items.len() == 1
+    assert m.back(clips) == .Switched
+    assert m.back(clips) == .Hide
+}
+
+test "the list wraps and the emoji grid stops at the edges" {
+    let m = sample()
+    m.step(0, -1)
+    assert m.picked == m.items.len() - 1
+    m.step(0, 1)
+    assert m.picked == 0
+    m.switch(.Emoji, [])
+    m.step(0, -1)
+    assert m.picked == 0
+    m.step(1, 0)
+    m.step(0, 1)
+    assert m.picked == 11
+    m.step(0, 1)
+    m.step(0, 1)
+    assert m.picked == 21
+}

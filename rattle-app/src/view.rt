@@ -1,0 +1,146 @@
+//! Draws the results into one NSView. The search field is AppKit's own.
+#![dialect(Rust)]
+use crate::clipboard::Clip;
+use crate::mac::*;
+use crate::model::*;
+
+pub const LIST_TOP: f64 = FIELD_HEIGHT + 1.0 + PADDING;
+const CLIP_LIST: f64 = 300.0;
+
+/// Fonts and colors, made once.
+pub struct Look { title: Id, hint: Id, body: Id, glyph: Id, emoji: Id, tint: Id, line: Id, picked: Id, pane: Id }
+
+fn style(size: f64, color: Id, cut: bool, centered: bool) -> Id {
+    unsafe {
+        let all = new("NSMutableDictionary");
+        let paragraph = new("NSMutableParagraphStyle");
+        if cut { send_int(paragraph, sel("setLineBreakMode:"), 4); }
+        if centered { send_int(paragraph, sel("setAlignment:"), 1); }
+        let font = send_f64(class("NSFont"), sel("systemFontOfSize:"), size);
+        send_id2(all, sel("setObject:forKey:"), font, ns("NSFont"));
+        send_id2(all, sel("setObject:forKey:"), color, ns("NSColor"));
+        send_id2(all, sel("setObject:forKey:"), paragraph, ns("NSParagraphStyle"));
+        all
+    }
+}
+
+impl Look {
+    pub fn new() -> Self {
+        let ink = white(0.92);
+        let tint = unsafe { rgba(0.11, 0.11, 0.125, 0.6) };
+        Look {
+            title: style(15.0, ink, true, false),
+            hint: style(12.0, white(0.45), true, false),
+            body: style(13.0, ink, false, false),
+            glyph: style(22.0, ink, false, true),
+            emoji: style(32.0, ink, false, true),
+            tint: retain(tint),
+            line: retain(white(0.1)),
+            picked: retain(white(0.14)),
+            pane: retain(unsafe { send_f64s(class("NSColor"), sel("colorWithWhite:alpha:"), 0.0, 0.2) }),
+        }
+    }
+}
+
+unsafe extern "C" {
+    #[link_name = "objc_msgSend"]
+    fn color(to: Id, sel: Id, r: f64, g: f64, b: f64, a: f64) -> Id;
+}
+unsafe fn rgba(r: f64, g: f64, b: f64, a: f64) -> Id {
+    unsafe { color(class("NSColor"), sel("colorWithSRGBRed:green:blue:alpha:"), r, g, b, a) }
+}
+
+fn fill(paint: Id, r: Rect, radius: f64) {
+    unsafe {
+        send(paint, sel("set"));
+        send(rounded(class("NSBezierPath"), sel("bezierPathWithRoundedRect:xRadius:yRadius:"), r, radius, radius), sel("fill"));
+    }
+}
+fn write(what: &str, r: Rect, style: Id) {
+    unsafe { draw_text(ns(what), sel("drawInRect:withAttributes:"), r, style) }
+}
+/// As large as it fits, centered.
+fn picture(image: Id, r: Rect, width: f64, height: f64) {
+    let scale = (r.w / width).min(r.h / height);
+    let (w, h) = (width * scale, height * scale);
+    let into = Rect { x: r.x + (r.w - w) / 2.0, y: r.y + (r.h - h) / 2.0, w, h };
+    let all = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 };
+    unsafe { draw_image(image, sel("drawInRect:fromRect:operation:fraction:respectFlipped:hints:"), into, all, 2, 1.0, true, NIL) }
+}
+
+pub fn draw(m: &Model, look: &Look, scroll: usize, height: f64) {
+    let all = Rect { x: 0.0, y: 0.0, w: WIDTH, h: height };
+    fill(look.tint, all, 0.0);
+    fill(look.line, Rect { x: 0.0, y: FIELD_HEIGHT, w: WIDTH, h: 1.0 }, 0.0);
+    match m.mode {
+        Mode::Apps => for i in 0..m.items.len() { row(m, look, i, WIDTH - 2.0 * PADDING); },
+        Mode::Clipboard => {
+            for i in 0..m.items.len() { row(m, look, i, CLIP_LIST); }
+            preview(m, look, height);
+        }
+        Mode::Emoji => {
+            for i in scroll * EMOJI_COLUMNS..m.items.len().min((scroll + EMOJI_ROWS) * EMOJI_COLUMNS) {
+                let Item::Emoji(e) = m.items[i] else { continue };
+                let r = cell(i, scroll);
+                if i == m.picked { fill(look.picked, r, 10.0); }
+                write(&m.emoji[e].0, Rect { x: r.x, y: r.y + 13.0, w: r.w, h: 42.0 }, look.emoji);
+            }
+        }
+    }
+}
+
+fn cell(i: usize, scroll: usize) -> Rect {
+    let w = (WIDTH - 2.0 * PADDING) / EMOJI_COLUMNS as f64;
+    let (column, line) = (i % EMOJI_COLUMNS, i / EMOJI_COLUMNS - scroll);
+    Rect { x: PADDING + column as f64 * w, y: LIST_TOP + line as f64 * EMOJI_ROW_HEIGHT, w, h: EMOJI_ROW_HEIGHT }
+}
+
+fn row(m: &Model, look: &Look, i: usize, width: f64) {
+    let y = LIST_TOP + i as f64 * ROW_HEIGHT;
+    if i == m.picked { fill(look.picked, Rect { x: PADDING, y, w: width, h: ROW_HEIGHT }, 10.0); }
+    let icon = Rect { x: PADDING + 12.0, y: y + 8.0, w: 32.0, h: 32.0 };
+    let (glyph, title, hint) = match &m.items[i] {
+        Item::App(a) => {
+            picture(m.entries[*a].icon, icon, 32.0, 32.0);
+            ("", m.entries[*a].name.clone(), "")
+        }
+        Item::Command(Mode::Emoji) => ("😀", Mode::Emoji.title().to_string(), "Command"),
+        Item::Command(mode) => ("📋", mode.title().to_string(), "Command"),
+        Item::Answer(answer) => ("🧮", format!("= {answer}"), "Copy"),
+        Item::Clip(c) => match &m.clips[*c] {
+            clip @ Clip::Text(_) => ("📄", clip.title(), ""),
+            clip @ Clip::Image { .. } => ("🌄", clip.title(), ""),
+        },
+        Item::Emoji(_) => ("", String::new(), ""),
+    };
+    write(glyph, Rect { x: icon.x - 4.0, y: y + 10.0, w: 40.0, h: 30.0 }, look.glyph);
+    let left = icon.x + 44.0;
+    let room = PADDING + width - 12.0 - left;
+    write(&title, Rect { x: left, y: y + 14.5, w: room - 60.0 * (hint != "") as u8 as f64, h: 20.0 }, look.title);
+    write(hint, Rect { x: left + room - 54.0, y: y + 16.0, w: 60.0, h: 16.0 }, look.hint);
+}
+
+fn preview(m: &Model, look: &Look, height: f64) {
+    let x = PADDING + CLIP_LIST + 8.0;
+    let pane = Rect { x, y: LIST_TOP, w: WIDTH - PADDING - x, h: height - LIST_TOP - PADDING };
+    fill(look.pane, pane, 10.0);
+    let inner = Rect { x: x + 16.0, y: pane.y + 16.0, w: pane.w - 32.0, h: pane.h - 32.0 };
+    match m.picked_clip() {
+        Some(Clip::Text(text)) => write(text, inner, look.body),
+        Some(Clip::Image { image, width, height, .. }) => picture(*image, inner, *width as f64, *height as f64),
+        None => {}
+    }
+}
+
+/// The result under a point, if there is one.
+pub fn hit(m: &Model, scroll: usize, x: f64, y: f64) -> Option<usize> {
+    if y < LIST_TOP || x < PADDING || x >= WIDTH - PADDING { return None; }
+    let i = if m.mode == Mode::Emoji {
+        let r = cell(0, 0);
+        (scroll + ((y - LIST_TOP) / r.h) as usize) * EMOJI_COLUMNS + ((x - PADDING) / r.w) as usize
+    } else {
+        if m.mode == Mode::Clipboard && x > PADDING + CLIP_LIST { return None; }
+        ((y - LIST_TOP) / ROW_HEIGHT) as usize
+    };
+    if i < m.items.len() { Some(i) } else { None }
+}

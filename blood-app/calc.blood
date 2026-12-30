@@ -1,0 +1,133 @@
+/// Inline calculator: + - * / % ^ and brackets.
+namespace calc
+
+struct Bad {}
+
+struct Parser { chars: Vec<u32>, at: u64 = 0, depth: u64 = 0 }
+
+/// The result as text, or `.None` if the query isn't a calculation.
+pub fn calculate(query: str) -> Option<str> {
+    let chars: Vec<u32> = []
+    let digit = false
+    let operator = false
+    for c in query.trim().chars() {
+        if chars.len() > 0 && is_operator(c) { operator = true }
+        if c >= '0' && c <= '9' { digit = true }
+        if search.is_space(c) { continue }
+        chars.push(match c { '×' => '*', '÷' => '/', ',' => '.', _ => c })
+    }
+    if !operator || !digit { return .None }
+    let p = Parser { chars: move chars }
+    let value = p.sum() catch { Bad {} => return .None }
+    if p.at != p.chars.len() || !value.is_finite() { return .None }
+    .Some(show(value))
+}
+
+fn is_operator(c: u32) -> bool {
+    match c { '+' => true, '-' => true, '*' => true, '/' => true, '%' => true, '^' => true, '×' => true, '÷' => true, _ => false }
+}
+
+fn show(value: f64) -> str {
+    let s = ""
+    if value != 0.0 && (value.abs() >= 1000000000000000.0 || value.abs() < 0.000000001) {
+        std.text.push_f64_shortest_compact(mut s, value)
+        return scientific(s)
+    }
+    std.text.push_f64_ties_even(mut s, value, 10)
+    let n = s.len()
+    while s.byte(n - 1) == '0' { n -= 1 }
+    if s.byte(n - 1) == '.' { n -= 1 }
+    let out = s[0..n].clone()
+    if out == "-0" { "0" } else { out }
+}
+
+/// "1234.5" becomes "1.2345e3", the way Rust writes it. "1e+21" loses its plus.
+fn scientific(s: str) -> str {
+    if s.contains("e") { return s.replace("e+", "e") }
+    let digits = ""
+    let sign = ""
+    let whole: i64 = 0
+    let leading: i64 = 0
+    let after = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == '-' { sign = "-"; continue }
+        if b == '.' { after = true; continue }
+        if digits.is_empty() && b == '0' { if after { leading += 1 }; continue }
+        digits.push(s[i..i + 1])
+        if !after { whole += 1 }
+    }
+    let exponent = if whole > 0 { whole - 1 } else { -leading - 1 }
+    let n = digits.len()
+    while n > 1 && digits.byte(n - 1) == '0' { n -= 1 }
+    if n == 1 { "$sign${digits[0..1]}e$exponent" } else { "$sign${digits[0..1]}.${digits[1..n]}e$exponent" }
+}
+
+fn Parser.peek(p: Parser) -> u32 { if p.at < p.chars.len() { p.chars[p.at] } else { 0 } }
+
+fn Parser.eat(mut p: Parser, c: u32) -> bool {
+    if p.peek() != c { return false }
+    p.at += 1
+    true
+}
+
+fn Parser.sum(mut p: Parser) -> f64 fails { Bad } {
+    let value = p.product()?
+    while true {
+        if p.eat('+') { value = value + p.product()? } else if p.eat('-') { value = value - p.product()? } else { break }
+    }
+    value
+}
+
+fn Parser.product(mut p: Parser) -> f64 fails { Bad } {
+    let value = p.signed()?
+    while true {
+        if p.eat('*') { value = value * p.signed()? } else if p.eat('/') { value = value / p.signed()? } else if p.eat('%') { value = value % p.signed()? } else { break }
+    }
+    value
+}
+
+fn Parser.signed(mut p: Parser) -> f64 fails { Bad } {
+    p.depth += 1
+    if p.depth > 100 { fail Bad {} }
+    let value = if p.eat('-') { -p.signed()? } else { p.power()? }
+    p.depth -= 1
+    value
+}
+
+fn Parser.power(mut p: Parser) -> f64 fails { Bad } {
+    let base = p.atom()?
+    if p.eat('^') { base.pow(p.signed()?) } else { base }
+}
+
+fn Parser.atom(mut p: Parser) -> f64 fails { Bad } {
+    if p.eat('(') {
+        let value = p.sum()?
+        if !p.eat(')') { fail Bad {} }
+        return value
+    }
+    let digits = ""
+    while (p.peek() >= '0' && p.peek() <= '9') || p.peek() == '.' {
+        std.text.push_char(mut digits, std.text.Char(p.peek()))
+        p.at += 1
+    }
+    std.num.parse_f64(digits) catch { std.Malformed { .. } => fail Bad {} }
+}
+
+test "follows precedence" {
+    for (q, want) in [
+        ("2+3*4", "14"), ("(2+3)*4", "20"), ("-2^2", "-4"), ("2^3^2", "512"), ("10/4", "2.5"),
+        ("0.1+0.2", "0.3"), ("7 % 4", "3"), ("3*-2", "-6"), ("1920×1080", "2073600"),
+    ] { assert (calculate(q) ?? "none") == want }
+}
+
+test "ignores everything else" {
+    for q in ["", "42", "-5", "1/0", "2+", "web-app", "7-zip", "(1+2"] { assert calculate(q) is .None }
+}
+
+test "huge and tiny numbers use an exponent" {
+    assert (calculate("10^15*1") ?? "") == "1e15"
+    assert (calculate("-10^20*2.5") ?? "") == "-2.5e20"
+    assert (calculate("1/10^10") ?? "") == "1e-10"
+    assert (calculate("10^30*1") ?? "") == "1e30"
+}

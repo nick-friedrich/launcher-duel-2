@@ -1,0 +1,72 @@
+//! Installed applications and their icons.
+#![dialect(Rust)]
+use crate::mac::*;
+
+#[derive(Clone)]
+pub struct Entry { pub name: String, pub path: String, pub icon: Id }
+
+/// Applications with their icons, sorted by name.
+pub fn installed() -> Vec<Entry> {
+    let mut paths = Vec::new();
+    collect("/Applications", 0, &mut paths);
+    collect("/System/Applications", 0, &mut paths);
+    if let Ok(home) = std::env::var("HOME") { collect(&format!("{home}/Applications"), 0, &mut paths); }
+    let mut entries: Vec<Entry> = Vec::new();
+    for path in paths {
+        let last = path.rsplit('/').next().unwrap_or("");
+        let name = last.strip_suffix(".app").unwrap_or(last).to_string();
+        let icon = small_icon(&path, 32.0);
+        entries.push(Entry { name, path, icon });
+    }
+    entries.sort_by_key(|e| e.name.to_lowercase());
+    entries.dedup_by(|a, b| a.name == b.name);
+    entries
+}
+
+fn collect(dir: &str, depth: usize, out: &mut Vec<String>) {
+    let Ok(read) = std::fs::read_dir(dir) else { return };
+    for entry in read {
+        let Ok(entry) = entry else { continue };
+        let path = entry.path().display().to_string();
+        if path.ends_with(".app") {
+            out.push(path);
+        } else if depth == 0 && std::fs::metadata(&path).is_ok_and(|m| m.is_dir()) {
+            collect(&path, depth + 1, out);
+        }
+    }
+}
+
+/// The icon drawn once at `side` points. Keeping what macOS returns would keep every size up to 1024 pixels.
+pub fn small_icon(path: &str, side: f64) -> Id {
+    unsafe {
+        let pool = objc_autoreleasePoolPush();
+        let full = icon(path, side);
+        let small = send_f64s(send(class("NSImage"), sel("alloc")), sel("initWithSize:"), side, side);
+        let all = Rect { x: 0.0, y: 0.0, w: side, h: side };
+        send(small, sel("lockFocus"));
+        draw_image(full, sel("drawInRect:fromRect:operation:fraction:respectFlipped:hints:"), all, Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, 1, 1.0, true, NIL);
+        send(small, sel("unlockFocus"));
+        send(full, sel("release"));
+        objc_autoreleasePoolPop(pool);
+        small
+    }
+}
+
+/// The icon as an `NSImage` that draws at `side` points.
+pub fn icon(path: &str, side: f64) -> Id {
+    unsafe {
+        let pool = objc_autoreleasePoolPush();
+        let files = send(class("NSWorkspace"), sel("sharedWorkspace"));
+        let image = retain(send_id(files, sel("iconForFile:"), ns(path)));
+        send_f64s(image, sel("setSize:"), side, side);
+        objc_autoreleasePoolPop(pool);
+        image
+    }
+}
+
+pub fn open(path: &str) {
+    unsafe {
+        let url = send_id(class("NSURL"), sel("fileURLWithPath:"), ns(path));
+        send_id(send(class("NSWorkspace"), sel("sharedWorkspace")), sel("openURL:"), url);
+    }
+}

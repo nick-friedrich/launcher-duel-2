@@ -1,0 +1,321 @@
+//! A launcher for macOS in Rattle. Shortcut: Control + Option + T.
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+mod apps;
+mod calc;
+mod clipboard;
+mod mac;
+mod model;
+mod search;
+mod view;
+
+pub use apps::Entry;
+
+use std::cell::RefCell;
+use std::process::ExitCode;
+use std::time::Instant;
+
+use mac::*;
+use model::*;
+
+const TOP: f64 = 190.0;
+const RADIUS: f64 = 18.0;
+/// The same curve as in the other launchers: a critically damped spring, 0.3 s.
+const STIFFNESS: f64 = 438.65;
+const DAMPING: f64 = 41.89;
+
+enum Msg { Typed, Enter, Back, Blur, Toggle, Click(f64, f64), Scroll(f64), Frame, Poll }
+
+struct App {
+    model: Model, look: view::Look,
+    panel: Id, canvas: Id, field: Id, ears: Id,
+    /// Calls `frame` once per refresh of the display. Made when the panel is on a screen for the first time.
+    clock: Id,
+    visible: bool,
+    /// The screen it was opened on.
+    screen: Rect,
+    height: f64, speed: f64, last: Option<Instant>,
+    scroll: usize, wheel: f64,
+}
+
+thread_local! {
+    #[uses(std::alloc::Global)]
+    static APP: RefCell<Option<App>> = RefCell::new(None);
+    #[uses(std::alloc::Global)]
+    static WAITING: RefCell<Vec<Msg>> = RefCell::new(Vec::new());
+}
+
+/// AppKit may call back while a message is handled, for example when hiding takes the focus away.
+/// Such a message waits its turn.
+fn post(msg: Msg) {
+    WAITING.with(|w| w.borrow_mut().push(msg));
+    APP.with(|app| {
+        let Ok(mut app) = app.try_borrow_mut() else { return };
+        let Some(app) = app.as_mut() else { return };
+        loop {
+            let next = WAITING.with(|w| { let mut w = w.borrow_mut(); if w.is_empty() { None } else { Some(w.remove(0)) } });
+            let Some(msg) = next else { return };
+            app.on(msg);
+        }
+    });
+}
+
+impl App {
+    fn on(&mut self, msg: Msg) {
+        match msg {
+            Msg::Typed => {
+                let query = text(unsafe { send(self.field, sel("stringValue")) });
+                self.model.set_query(&query);
+                self.changed();
+            }
+            Msg::Enter => { let outcome = self.model.activate(); self.apply(outcome); }
+            Msg::Back => { let outcome = self.model.back(); self.apply(outcome); }
+            Msg::Blur => if self.visible { self.hide(); },
+            Msg::Toggle => if self.visible { self.hide() } else { self.show() },
+            Msg::Click(x, y) => if let Some(i) = view::hit(&self.model, self.scroll, x, y) {
+                self.model.picked = i;
+                let outcome = self.model.activate();
+                self.apply(outcome);
+            },
+            Msg::Scroll(by) => if self.model.mode == Mode::Emoji {
+                self.wheel += by / EMOJI_ROW_HEIGHT;
+                let rows = self.wheel as i64;
+                self.wheel -= rows as f64;
+                let most = self.model.emoji_rows().saturating_sub(EMOJI_ROWS) as i64;
+                self.scroll = (self.scroll as i64 - rows).max(0).min(most) as usize;
+                self.redraw();
+            },
+            Msg::Frame => self.frame(),
+            Msg::Poll => self.model.clipboard.poll(),
+        }
+    }
+
+    fn apply(&mut self, outcome: Outcome) {
+        match outcome {
+            Outcome::Stay => {}
+            Outcome::Switched => { self.clear_field(); self.changed(); }
+            Outcome::Hide => self.hide(),
+        }
+    }
+
+    fn clear_field(&mut self) {
+        unsafe {
+            send_id(self.field, sel("setStringValue:"), ns(""));
+            send_id(self.field, sel("setPlaceholderString:"), ns(self.model.mode.placeholder()));
+        }
+    }
+
+    fn show(&mut self) {
+        self.model.reset();
+        self.clear_field();
+        self.scroll = 0;
+        self.height = self.model.height();
+        self.speed = 0.0;
+        self.screen = pointed_screen();
+        self.place();
+        self.redraw();
+        self.visible = true;
+        unsafe {
+            send_id(self.panel, sel("makeKeyAndOrderFront:"), NIL);
+            send_id(self.panel, sel("makeFirstResponder:"), self.field);
+            if self.clock == NIL {
+                self.clock = retain(send_id2(self.panel, sel("displayLinkWithTarget:selector:"), self.ears, sel("frame:")));
+                send_id2(self.clock, sel("addToRunLoop:forMode:"), send(class("NSRunLoop"), sel("mainRunLoop")), ns("kCFRunLoopDefaultMode"));
+            }
+        }
+        // One frame, for the shadow.
+        self.last = None;
+        self.run_clock(true);
+    }
+
+    fn hide(&mut self) {
+        self.visible = false;
+        self.run_clock(false);
+        unsafe { send_id(self.panel, sel("orderOut:"), NIL) };
+    }
+
+    /// After new results or a new selection.
+    fn changed(&mut self) {
+        let line = self.model.picked / EMOJI_COLUMNS;
+        if self.model.mode != Mode::Emoji || line < self.scroll { self.scroll = line; }
+        else if line >= self.scroll + EMOJI_ROWS { self.scroll = line + 1 - EMOJI_ROWS; }
+        if self.height != self.model.height() { self.run_clock(true); }
+        self.redraw();
+    }
+
+    fn redraw(&self) { unsafe { send_bool(self.canvas, sel("setNeedsDisplay:"), true) }; }
+
+    fn run_clock(&mut self, on: bool) {
+        if on && self.last.is_some() { return; }
+        self.last = if on { Some(Instant::now()) } else { None };
+        unsafe { send_bool(self.clock, sel("setPaused:"), !on) };
+    }
+
+    /// One step of the spring, once per refresh of the display.
+    fn frame(&mut self) {
+        let Some(last) = self.last else { return };
+        let now = Instant::now();
+        let mut left = (now - last).as_secs_f64().min(0.05);
+        self.last = Some(now);
+        let target = self.model.height();
+        while left > 0.0 {
+            let dt = left.min(0.002);
+            self.speed += ((target - self.height) * STIFFNESS - self.speed * DAMPING) * dt;
+            self.height += self.speed * dt;
+            left -= dt;
+        }
+        if (self.height - target).abs() < 0.25 && self.speed.abs() < 5.0 {
+            self.height = target;
+            self.speed = 0.0;
+            self.run_clock(false);
+        }
+        self.place();
+    }
+
+    /// The panel hangs from its upper edge, 190 points below the top of its screen.
+    fn place(&self) {
+        unsafe {
+            let screen = self.screen;
+            let h = (self.height * 2.0).round() / 2.0;
+            let r = Rect { x: screen.x + ((screen.w - WIDTH) / 2.0).floor(), y: screen.y + screen.h - TOP - h, w: WIDTH, h };
+            send_rect_bool(self.panel, sel("setFrame:display:"), r, true);
+            send(self.panel, sel("invalidateShadow"));
+        }
+    }
+}
+
+/// The screen with the mouse pointer.
+fn pointed_screen() -> Rect {
+    unsafe {
+        let p = get_point(class("NSEvent"), sel("mouseLocation"));
+        let screens = send(class("NSScreen"), sel("screens"));
+        for i in 0..get_int(screens, sel("count")) {
+            let r = get_rect(send_int(screens, sel("objectAtIndex:"), i), sel("frame"));
+            if p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y <= r.y + r.h { return r; }
+        }
+        get_rect(send(screens, sel("firstObject")), sel("frame"))
+    }
+}
+
+extern "C" fn yes(_: Id, _: Id) -> bool { true }
+extern "C" fn typed(_: Id, _: Id, _: Id) { post(Msg::Typed) }
+extern "C" fn blur(_: Id, _: Id, _: Id) { post(Msg::Blur) }
+extern "C" fn frame(_: Id, _: Id, _: Id) { post(Msg::Frame) }
+extern "C" fn poll(_: Id, _: Id, _: Id) { post(Msg::Poll) }
+extern "C" fn hotkey(_: Id, _: Id, _: Id) -> i32 { post(Msg::Toggle); 0 }
+extern "C" fn mouse(view: Id, _: Id, event: Id) {
+    let p = unsafe { point_from(view, sel("convertPoint:fromView:"), get_point(event, sel("locationInWindow")), NIL) };
+    post(Msg::Click(p.x, p.y));
+}
+extern "C" fn wheel(_: Id, _: Id, event: Id) { post(Msg::Scroll(unsafe { get_f64(event, sel("scrollingDeltaY")) })) }
+extern "C" fn draw(view: Id, _: Id, _: Rect) {
+    let h = unsafe { get_rect(view, sel("bounds")) }.h;
+    APP.with(|app| if let Ok(app) = app.try_borrow() {
+        if let Some(app) = app.as_ref() { view::draw(&app.model, &app.look, app.scroll, h); }
+    });
+}
+
+/// Keys that belong to the results and not to the text. AppKit names them after what they do in text.
+extern "C" fn command(_: Id, _: Id, _: Id, _: Id, what: Id) -> bool {
+    let (right, down) = match () {
+        _ if what == sel("moveDown:") => (0, 1),
+        _ if what == sel("moveUp:") => (0, -1),
+        _ if what == sel("moveRight:") => (1, 0),
+        _ if what == sel("moveLeft:") => (-1, 0),
+        _ if what == sel("insertNewline:") => { post(Msg::Enter); return true; }
+        _ if what == sel("cancelOperation:") => { post(Msg::Back); return true; }
+        _ => return false,
+    };
+    APP.with(|app| {
+        let Ok(mut app) = app.try_borrow_mut() else { return false };
+        let Some(app) = app.as_mut() else { return false };
+        let used = app.model.step(right, down);
+        if used { app.changed(); }
+        used
+    })
+}
+
+fn build(model: Model) -> App {
+    unsafe {
+        let kind = subclass("NSPanel", "RattlePanel", |c| {
+            add_answer(c, sel("canBecomeKeyWindow"), yes, types(b"B@:\0"));
+        });
+        let canvas = subclass("NSView", "RattleResults", |c| {
+            add_answer(c, sel("isFlipped"), yes, types(b"B@:\0"));
+            add_draw(c, sel("drawRect:"), draw, types(b"v@:{CGRect={CGPoint=dd}{CGSize=dd}}\0"));
+            add_plain(c, sel("mouseDown:"), mouse, types(b"v@:@\0"));
+            add_plain(c, sel("scrollWheel:"), wheel, types(b"v@:@\0"));
+        });
+        let ears = send(subclass("NSObject", "RattleEars", |c| {
+            add_plain(c, sel("controlTextDidChange:"), typed, types(b"v@:@\0"));
+            add_plain(c, sel("windowDidResignKey:"), blur, types(b"v@:@\0"));
+            add_plain(c, sel("frame:"), frame, types(b"v@:@\0"));
+            add_plain(c, sel("poll:"), poll, types(b"v@:@\0"));
+            add_command(c, sel("control:textView:doCommandBySelector:"), command, types(b"B@:@@:\0"));
+        }), sel("new"));
+
+        let r = Rect { x: 0.0, y: 0.0, w: WIDTH, h: model.height() };
+        // Borderless, non-activating.
+        let panel = init_window(send(kind, sel("alloc")), sel("initWithContentRect:styleMask:backing:defer:"), r, 128, 2, false);
+        send_int(panel, sel("setLevel:"), 3);
+        send_int(panel, sel("setCollectionBehavior:"), 1 + 256);
+        send_int(panel, sel("setAnimationBehavior:"), 2);
+        send_bool(panel, sel("setOpaque:"), false);
+        send_bool(panel, sel("setHidesOnDeactivate:"), false);
+        send_bool(panel, sel("setReleasedWhenClosed:"), false);
+        send_id(panel, sel("setBackgroundColor:"), send(class("NSColor"), sel("clearColor")));
+        send_id(panel, sel("setAppearance:"), send_id(class("NSAppearance"), sel("appearanceNamed:"), ns("NSAppearanceNameDarkAqua")));
+        send_id(panel, sel("setDelegate:"), ears);
+
+        let glass = send_rect(send(class("NSGlassEffectView"), sel("alloc")), sel("initWithFrame:"), r);
+        send_f64(glass, sel("setCornerRadius:"), RADIUS);
+        let canvas = send_rect(send(canvas, sel("alloc")), sel("initWithFrame:"), r);
+        send_bool(canvas, sel("setClipsToBounds:"), true);
+        send_id(glass, sel("setContentView:"), canvas);
+        // Cuts the window to its round shape, which its shadow then follows.
+        let shape = send_rect(send(class("NSView"), sel("alloc")), sel("initWithFrame:"), r);
+        send_bool(shape, sel("setWantsLayer:"), true);
+        send_f64(send(shape, sel("layer")), sel("setCornerRadius:"), RADIUS);
+        send_bool(send(shape, sel("layer")), sel("setMasksToBounds:"), true);
+        send_int(glass, sel("setAutoresizingMask:"), 2 + 16);
+        send_id(shape, sel("addSubview:"), glass);
+        send_id(panel, sel("setContentView:"), shape);
+
+        let place = Rect { x: 18.0, y: 17.0, w: WIDTH - 36.0, h: 26.0 };
+        let field = send_rect(send(class("NSTextField"), sel("alloc")), sel("initWithFrame:"), place);
+        send_bool(field, sel("setBezeled:"), false);
+        send_bool(field, sel("setDrawsBackground:"), false);
+        send_int(field, sel("setFocusRingType:"), 1);
+        send_id(field, sel("setFont:"), send_f64(class("NSFont"), sel("systemFontOfSize:"), 20.0));
+        send_id(field, sel("setTextColor:"), white(0.92));
+        send_bool(send(field, sel("cell")), sel("setScrollable:"), true);
+        send_id(field, sel("setDelegate:"), ears);
+        send_id(canvas, sel("addSubview:"), field);
+
+        timer(class("NSTimer"), sel("scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:"), 0.4, ears, sel("poll:"), NIL, true);
+
+        let height = model.height();
+        App { model, look: view::Look::new(), panel, canvas, field, ears, clock: NIL, visible: false, screen: pointed_screen(), height, speed: 0.0, last: None, scroll: 0, wheel: 0.0 }
+    }
+}
+
+#[unconfined]
+fn main() -> ExitCode {
+    unsafe {
+        let pool = objc_autoreleasePoolPush();
+        let app = send(class("NSApplication"), sel("sharedApplication"));
+        send_int(app, sel("setActivationPolicy:"), 1);
+        let built = build(Model::load());
+        APP.with(|a| *a.borrow_mut() = Some(built));
+
+        let pressed = EventType { class: 0x6b657962, kind: 5 }; // 'keyb', kEventHotKeyPressed
+        InstallEventHandler(GetApplicationEventTarget(), hotkey, 1, &pressed, NIL, 0 as *mut Id);
+        let mut key = NIL;
+        let failed = RegisterEventHotKey(17, 4096 + 2048, HotKeyId { signature: 0x5254544c, id: 1 }, GetApplicationEventTarget(), 0, &mut key);
+        if failed != 0 { eprintln!("Control + Option + T is taken (error {failed})"); }
+        if std::env::args().any(|a| a == "--show") { post(Msg::Toggle); }
+        objc_autoreleasePoolPop(pool);
+        send(app, sel("run"));
+    }
+    ExitCode::SUCCESS
+}

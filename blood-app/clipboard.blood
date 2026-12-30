@@ -1,0 +1,105 @@
+/// Clipboard history. Kept in memory only and gone when the app quits.
+namespace clipboard
+
+const KEEP: u64 = 50
+const MAX_IMAGE_BYTES: u64 = 20971520
+
+@derive(Eq)
+pub enum Clip { Text(str), Image { id: u64, w: u64, h: u64 } }
+
+/// PNG bytes of a copied image, and its pixels until the window has taken them.
+pub struct Picture { id: u64, png: Vec<u8>, w: u64, h: u64, pixels: Vec<u8>, texture: ui.ImageId = ui.ImageId.none() }
+
+pub struct Clipboard { clips: Vec<Clip> = [], pictures: Vec<Picture> = [], seen: u64 = 0, live: bool = false, next: u64 = 1 }
+
+pub fn Clip.title(c: Clip) -> str {
+    match c {
+        .Text(text) => {
+            for line in text.lines() {
+                if line.trim().is_empty() { continue }
+                let out = ""
+                let n: u64 = 0
+                for ch in line.trim().chars() { if n < 80 { std.text.push_char(mut out, ch) }; n += 1 }
+                return out
+            }
+            ""
+        }
+        .Image { w, h, .. } => "Image $w × $h"
+    }
+}
+
+pub fn watch() -> Clipboard needs { mac.ObjC } { Clipboard { live: true, seen: mac.copy_count() } }
+
+/// Made-up clips for recordings and tests. Never reads the real clipboard.
+pub fn demo() -> Clipboard needs { mac.ObjC } {
+    let b = Clipboard {}
+    for text in [
+        "cargo add gpui gpui_platform",
+        "The quick brown fox jumps over the lazy dog.",
+        "https://github.com/anomalyco/rune",
+        "fn main() {\n    println!(\"Hello from the clipboard\");\n}",
+        "#5eead4",
+        "Oat milk, lemons, basil, sourdough",
+    ] { b.push(.Text(text.clone())) }
+    // 256 points are 512 pixels.
+    b.push_png(mac.icon_png("/System/Applications/Photos.app", 256.0))
+    b
+}
+
+/// Called every 400 ms.
+pub fn Clipboard.poll(mut b: Clipboard) needs { mac.ObjC, ui.desktop.Host } {
+    if !b.live { return }
+    let now = mac.copy_count()
+    if now == b.seen { return }
+    b.seen = now
+    match mac.copied() {
+        .Nothing => {}
+        .Text(text) => b.push(.Text(move text))
+        .MaybeImage => {
+            let png = ui.desktop.clipboard_read_png() catch { _ => return }
+            if png is .Some(bytes) && bytes.len() <= MAX_IMAGE_BYTES { b.push_png(bytes.clone()) }
+        }
+    }
+}
+
+fn Clipboard.push_png(mut b: Clipboard, move png: Vec<u8>) {
+    for p in b.pictures {
+        if p.png == png {
+            b.push(.Image { id: p.id, w: p.w, h: p.h })
+            return
+        }
+    }
+    let img = image.decode(png, image.Caps.default()) catch { _ => return }
+    let id = b.next
+    b.next += 1
+    let (w, h) = (img.w.to_u64(), img.h.to_u64())
+    b.pictures.push(Picture { id, png: move png, w, h, pixels: move img.pixels })
+    b.push(.Image { id, w, h })
+}
+
+fn Clipboard.push(mut b: Clipboard, move clip: Clip) {
+    let kept: Vec<Clip> = [clip.clone()]
+    for c in b.clips { if !(c == clip) && kept.len() < KEEP { kept.push(c.clone()) } }
+    b.clips = move kept
+}
+
+pub fn Clipboard.picture(b: Clipboard, id: u64) -> Option<u64> {
+    for i in 0..b.pictures.len() { if b.pictures[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Clipboard.put_back(b: Clipboard, clip: Clip) needs { mac.ObjC, ui.desktop.Host } {
+    match clip {
+        .Text(text) => mac.copy_text(text)
+        .Image { id, .. } => if b.picture(id) is .Some(i) { ui.desktop.clipboard_write_png(b.pictures[i].png) catch { _ => {} } }
+    }
+}
+
+test "copying the same text twice keeps one entry, newest first" {
+    let b = Clipboard {}
+    for t in ["a", "b", "a"] { b.push(.Text(t.clone())) }
+    assert b.clips.len() == 2
+    assert b.clips[0].title() == "a"
+    for i in 0..80u64 { b.push(.Text("$i")) }
+    assert b.clips.len() == KEEP
+}

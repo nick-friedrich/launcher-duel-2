@@ -1,0 +1,131 @@
+/// Draws the launcher.
+namespace view
+
+fn white(alpha: f32) -> ui.Color { ui.Color.srgb(255, 255, 255, alpha) }
+
+fn text_style(size: f32, alpha: f32) -> ui.Style { ui.Style { color: .Some(white(alpha)), font: ui.Font.sized(size, 0) } }
+
+pub fn draw(s: launcher.State, mut v: ui.View<launcher.Msg>) {
+    let ground = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(0x1c1c20, 0.35)), radius: 24.0 })
+    let line = v.style(ui.Style { bg: .Some(white(0.1)) })
+    v.col("root", ui.Box { h: .Fill, style: ground }) { mut v =>
+        v.key(.Hotkey { id: launcher.HOTKEY }, ui.Mods {}, .Toggle)
+        v.row("bar", ui.Box { h: .Fixed(model.FIELD_HEIGHT), align: .Center, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+            let plain = v.style(ui.Style { color: .Some(white(0.92)), bg: .Some(ui.Color.clear()) })
+            v.field("q", s.m.mode.placeholder(), s.m.query, ui.FieldSpec { font: .Some(ui.Font.sized(20.0, 0)), h: .Fixed(44.0), style: plain }) { move t => .Query(move t) }
+            // Right after the field, so these win over its own keys.
+            v.on_key(.Escape, ui.Mods {}, .Escape)
+            v.on_key(.Enter, ui.Mods {}, .Enter)
+            v.on_key(.Down, ui.Mods {}, .Step { right: 0, down: 1 })
+            v.on_key(.Up, ui.Mods {}, .Step { right: 0, down: -1 })
+            if s.m.mode is .Emoji {
+                // In a list, left and right belong to the text field.
+                v.on_key(.Right, ui.Mods {}, .Step { right: 1, down: 0 })
+                v.on_key(.Left, ui.Mods {}, .Step { right: -1, down: 0 })
+            }
+        }
+        v.rect("line", ui.Box { h: .Fixed(1.0), style: line })
+        v.col("results", ui.Box { h: .Fill, pad: ui.Insets.xy(model.PADDING, model.PADDING) }) { mut v =>
+            match s.m.mode {
+                .Apps => rows(s, mut v)
+                .Clipboard => v.row("split", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+                    v.col("clips", ui.Box { w: .Fixed(300.0) }) { mut v => rows(s, mut v) }
+                    preview(s, mut v)
+                }
+                .Emoji => grid(s, mut v)
+            }
+        }
+    }
+}
+
+fn picked(on: bool) -> ui.Style { ui.Style { radius: 10.0, bg: if on { .Some(white(0.14)) } else { .None } } }
+
+fn rows(s: launcher.State, mut v: ui.View<launcher.Msg>) {
+    for i in 0..s.m.items.len() { row(s, i, mut v) }
+}
+
+fn row(s: launcher.State, i: u64, mut v: ui.View<launcher.Msg>) {
+    let back = v.style(picked(i == s.m.picked))
+    let title = v.style(text_style(15.0, 0.92))
+    let hint = v.style(text_style(12.0, 0.45))
+    v.row_ix(i, ui.Box { h: .Fixed(model.ROW_HEIGHT), align: .Center, gap: 12.0, pad: ui.Insets.xy(12.0, 0.0), style: back }) { mut v =>
+        v.on_click(.Click(i))
+        let (name, note) = match s.m.items[i] {
+            .App(a) => {
+                v.icon("icon", s.m.apps[a].path, ui.Size { w: 32.0, h: 32.0 }, ui.IconSpec { kind: .File, tint: .Native {} })
+                (s.m.apps[a].name.clone(), "")
+            }
+            .Command(mode) => { glyph(mut v, if mode is .Emoji { "😀" } else { "📋" }, 22.0); (mode.title(), "Command") }
+            .Answer(answer) => { glyph(mut v, "🧮", 22.0); ("= $answer", "Copy") }
+            .Clip(c) => { glyph(mut v, if s.m.clips[c] is .Text(_) { "📄" } else { "🌄" }, 22.0); (s.m.clips[c].title(), "") }
+            .Emoji(_) => ("", "")
+        }
+        // The panel's inside, minus the row's padding, the icon, the gaps and the note.
+        let room: f32 = if s.m.mode is .Clipboard { 300.0 - 68.0 } else { 664.0 - 68.0 - 80.0 }
+        v.text_box("name", cut(mut v, name, ui.Font.sized(15.0, 0), room), .Fill, .Hug, title)
+        if !note.is_empty() { v.text("note", note, hint) }
+    }
+}
+
+/// The text, or as much of it as fits, with "…" at the end.
+fn cut(mut v: ui.View<launcher.Msg>, text: str, font: ui.Font, room: f32) -> str {
+    if v.measure_text(text, font) <= room { return text.clone() }
+    let kept = search.chars(text)
+    while kept.len() > 0 {
+        let _ = kept.pop() ?? 0
+        let out = ""
+        for c in kept { std.text.push_char(mut out, std.text.Char(c)) }
+        out.push("…")
+        if v.measure_text(out, font) <= room { return out }
+    }
+    ""
+}
+
+fn glyph(mut v: ui.View<launcher.Msg>, emoji: str, size: f32) {
+    v.icon("icon", emoji, ui.Size { w: 32.0, h: 32.0 }, ui.IconSpec { kind: .Emoji, pt_size: size, tint: .Native {} })
+}
+
+fn preview(s: launcher.State, mut v: ui.View<launcher.Msg>) {
+    let pane = v.style(ui.Style { radius: 10.0, bg: .Some(ui.Color.srgb(0, 0, 0, 0.2)), clip_children: true })
+    let body = v.style(text_style(13.0, 0.92))
+    v.col("preview", ui.Box { h: .Fill, pad: ui.Insets.xy(16.0, 16.0), align: .Center, justify: .Center, style: pane }) { mut v =>
+        if s.m.picked >= s.m.items.len() { return }
+        let .Clip(c) = s.m.items[s.m.picked] else { return }
+        match s.m.clips[c] {
+            .Text(text) => v.text_box("text", text, .Fill, .Fill, body)
+            .Image { id, w, h } => {
+                let .Some(p) = s.board.picture(id) else { return }
+                // As large as fits into 324 by 352 points.
+                let fit = std.num.min(324.0 / w.to_f32(), 352.0 / h.to_f32())
+                v.image("picture", ui.Size { w: w.to_f32() * fit, h: h.to_f32() * fit }, s.board.pictures[p].texture)
+            }
+        }
+    }
+}
+
+fn grid(s: launcher.State, mut v: ui.View<launcher.Msg>) {
+    let first = (s.scroll / model.EMOJI_ROW_HEIGHT).to_u64()
+    let end = std.num.min(first + model.EMOJI_ROWS + 1, s.m.emoji_rows())
+    let at = ui.ListAt { first, end, anchor: first, top: first.to_f32() * model.EMOJI_ROW_HEIGHT - s.scroll, sticky: .None, count: s.m.emoji_rows() }
+    v.list("emoji", ui.Box { h: .Fill }, at) { mut v =>
+        for r in first..end {
+            v.row_ix(r, ui.Box { h: .Fixed(model.EMOJI_ROW_HEIGHT) }) { mut v =>
+                for c in 0..model.EMOJI_COLUMNS {
+                    let i = r * model.EMOJI_COLUMNS + c
+                    if i < s.m.items.len() { cell(s, i, mut v) }
+                }
+            }
+        }
+    }
+    v.on_input { move e => match e.kind { .Wheel { dy, .. } => .Send(.Scroll { by: dy }), _ => .Pass } }
+}
+
+fn cell(s: launcher.State, i: u64, mut v: ui.View<launcher.Msg>) {
+    let .Emoji(e) = s.m.items[i] else { return }
+    let back = v.style(picked(i == s.m.picked))
+    let big = v.style(text_style(32.0, 1.0))
+    v.col_ix(i, ui.Box { w: .Fixed((model.WIDTH - 2.0 * model.PADDING) / model.EMOJI_COLUMNS.to_f32()), h: .Fill, align: .Center, justify: .Center, style: back }) { mut v =>
+        v.on_click(.Click(i))
+        v.text("e", s.m.emoji[e].text, big)
+    }
+}

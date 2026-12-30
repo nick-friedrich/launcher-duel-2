@@ -1,0 +1,12 @@
+; Like box.sb, for rebuilding the compiler with its own tests.
+(version 1)
+(allow default)
+(deny network*)
+; For the port's own socket tests: this Mac only.
+(allow network* (local ip "localhost:*"))
+(allow network-outbound (remote ip "localhost:*"))
+(deny file-write*)
+(allow file-write* (subpath (param "ROOT")) (literal "/dev/null") (literal "/dev/tty") (literal "/dev/stdout") (literal "/dev/stderr"))
+(deny file-read* (subpath (param "HOME")))
+(allow file-read* (subpath (param "ROOT")) (subpath (string-append (param "HOME") "/.rustup")))
+(allow file-read-metadata (subpath (param "HOME")))

@@ -1,0 +1,227 @@
+//! What the launcher shows and what each key does.
+#![dialect(Rust)]
+use crate::apps::{Entry, installed, open};
+use crate::calc::calculate;
+use crate::clipboard::{Clip, Clipboard, copy};
+use crate::search::{score, search};
+
+pub const WIDTH: f64 = 680.0;
+pub const FIELD_HEIGHT: f64 = 60.0;
+pub const ROW_HEIGHT: f64 = 48.0;
+pub const PADDING: f64 = 8.0;
+pub const EMOJI_COLUMNS: usize = 10;
+pub const EMOJI_ROW_HEIGHT: f64 = 66.0;
+pub const EMOJI_ROWS: usize = 7;
+const APP_ROWS: usize = 7;
+const CLIP_ROWS: usize = 8;
+/// Field, separator and the padding around the results.
+const CHROME: f64 = FIELD_HEIGHT + 1.0 + 2.0 * PADDING;
+pub const MAX_HEIGHT: f64 = CHROME + EMOJI_ROWS as f64 * EMOJI_ROW_HEIGHT;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mode {
+    Apps,
+    Clipboard,
+    Emoji,
+}
+
+impl Mode {
+    pub fn title(self) -> &'static str {
+        match self {
+            Mode::Apps => "Apps",
+            Mode::Clipboard => "Clipboard History",
+            Mode::Emoji => "Emoji Picker",
+        }
+    }
+
+    pub fn placeholder(self) -> &'static str {
+        match self {
+            Mode::Apps => "Search apps or calculate…",
+            Mode::Clipboard => "Search the clipboard…",
+            Mode::Emoji => "Search emoji…",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Item {
+    App(usize),
+    Command(Mode),
+    Answer(String),
+    Clip(usize),
+    /// By index into `emoji`.
+    Emoji(usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Outcome {
+    /// Nothing to do.
+    Stay,
+    /// The mode changed and the query is empty now, so clear the text field.
+    Switched,
+    Hide,
+}
+
+pub struct Model {
+    pub entries: Vec<Entry>,
+    pub clips: Vec<Clip>,
+    pub items: Vec<Item>,
+    pub picked: usize,
+    pub mode: Mode,
+    query: String,
+    pub clipboard: Clipboard,
+    /// Each emoji with the words a search may match.
+    pub emoji: Vec<(String, String)>,
+}
+
+impl Model {
+    pub fn new(entries: Vec<Entry>, clipboard: Clipboard, emoji: Vec<(String, String)>) -> Self {
+        let mut model = Self {
+            entries,
+            clips: Vec::new(),
+            items: Vec::new(),
+            picked: 0,
+            mode: Mode::Apps,
+            query: String::new(),
+            clipboard,
+            emoji,
+        };
+        model.reset();
+        model
+    }
+
+    /// The installed apps. With LAUNCHER_DEMO set, the clipboard is made up.
+    pub fn load() -> Self {
+        let demo = std::env::var("LAUNCHER_DEMO").is_ok();
+        Self::new(installed(), if demo { Clipboard::demo() } else { Clipboard::watch() }, read_emoji())
+    }
+
+    /// Back to an empty app search, for when the panel opens.
+    pub fn reset(&mut self) {
+        self.switch(Mode::Apps);
+    }
+
+    fn switch(&mut self, mode: Mode) {
+        self.mode = mode;
+        self.clips = self.clipboard.clips();
+        self.set_query("");
+    }
+
+    pub fn set_query(&mut self, query: &str) {
+        self.query = query.to_owned();
+        self.picked = 0;
+        self.items = match self.mode {
+            Mode::Apps => self.apps(),
+            Mode::Clipboard => {
+                let needle = query.trim().to_lowercase();
+                let found = self.clips.iter().enumerate().filter(|(_, clip)| match clip {
+                    Clip::Text(text) => text.to_lowercase().contains(&needle),
+                    Clip::Image { .. } => clip.title().to_lowercase().contains(&needle),
+                });
+                found.map(|(i, _)| Item::Clip(i)).take(CLIP_ROWS).collect()
+            }
+            Mode::Emoji => {
+                let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+                self.emoji
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, e)| words.iter().all(|w| e.1.contains(w.as_str())))
+                    .map(|(i, _)| Item::Emoji(i))
+                    .collect()
+            }
+        };
+    }
+
+    fn apps(&self) -> Vec<Item> {
+        let mut items: Vec<Item> = calculate(&self.query).map(Item::Answer).into_iter().collect();
+        let commands = [Mode::Clipboard, Mode::Emoji];
+        items.extend(commands.into_iter().filter(|m| score(m.title(), &self.query).is_some()).map(Item::Command));
+        let apps = search(&self.entries, &self.query, APP_ROWS).into_iter().map(Item::App);
+        if self.query.trim().is_empty() {
+            items.extend(apps);
+        } else {
+            // A better matching app goes above the commands.
+            let value = |item: &Item| match item {
+                Item::App(i) => score(&self.entries[*i].name, &self.query),
+                Item::Command(m) => score(m.title(), &self.query),
+                _ => Some(i32::MAX),
+            };
+            items.extend(apps);
+            items.sort_by_key(|item| std::cmp::Reverse(value(item)));
+        }
+        items.truncate(APP_ROWS);
+        items
+    }
+
+    /// The panel's height for what it shows now.
+    pub fn height(&self) -> f64 {
+        match self.mode {
+            Mode::Apps => CHROME + self.items.len().max(1) as f64 * ROW_HEIGHT,
+            Mode::Clipboard => CHROME + CLIP_ROWS as f64 * ROW_HEIGHT,
+            Mode::Emoji => MAX_HEIGHT,
+        }
+    }
+
+    pub fn emoji_rows(&self) -> usize {
+        self.items.len().div_ceil(EMOJI_COLUMNS)
+    }
+
+    /// Moves the selection. Returns false if this key means nothing here.
+    /// `pick` is the proved crate. It needs a selection that exists, so an empty list stops here.
+    pub fn step(&mut self, right: isize, down: isize) -> bool {
+        let (picked, count) = (self.picked, self.items.len());
+        let grid = self.mode == Mode::Emoji;
+        if !grid && right != 0 { return false; }
+        if picked >= count { return true; }
+        self.picked = match (grid, right, down) {
+            (false, _, 1) => pick::next(picked, count),
+            (false, _, _) => pick::previous(picked, count),
+            (true, 1, _) => pick::forward(picked, count, 1),
+            (true, -1, _) => pick::back(picked, count, 1),
+            (true, _, 1) => pick::forward(picked, count, EMOJI_COLUMNS),
+            (true, _, _) => pick::back(picked, count, EMOJI_COLUMNS),
+        };
+        true
+    }
+
+    /// Enter, or a click on the picked item.
+    pub fn activate(&mut self) -> Outcome {
+        match self.items.get(self.picked).cloned() {
+            None => return Outcome::Stay,
+            Some(Item::Command(mode)) => {
+                self.switch(mode);
+                return Outcome::Switched;
+            }
+            Some(Item::App(i)) => open(&self.entries[i].path),
+            Some(Item::Answer(text)) => copy(&Clip::Text(text)),
+            Some(Item::Clip(i)) => copy(&self.clips[i]),
+            Some(Item::Emoji(emoji)) => copy(&Clip::Text(self.emoji[emoji].0.clone())),
+        }
+        Outcome::Hide
+    }
+
+    /// Escape: back to the apps first, then hide.
+    pub fn back(&mut self) -> Outcome {
+        if self.mode == Mode::Apps {
+            return Outcome::Hide;
+        }
+        self.switch(Mode::Apps);
+        Outcome::Switched
+    }
+
+    pub fn picked_clip(&self) -> Option<&Clip> {
+        match self.items.get(self.picked) {
+            Some(Item::Clip(i)) => self.clips.get(*i),
+            _ => None,
+        }
+    }
+}
+
+
+/// `emoji.tsv` beside the program: emoji, tab, words.
+fn read_emoji() -> Vec<(String, String)> {
+    let program = std::env::args().next().unwrap_or_default();
+    let folder = program.rsplit_once('/').map_or(".", |(folder, _)| folder);
+    let file = std::fs::read_to_string(&format!("{folder}/emoji.tsv")).unwrap_or_default();
+    file.lines().filter_map(|l| l.split_once('\t')).map(|(e, w)| (e.to_string(), w.to_string())).collect()
+}

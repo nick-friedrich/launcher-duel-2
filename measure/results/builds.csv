@@ -1,0 +1,13 @@
+app,metric,seconds
+rattle,clean_release,6.0
+blood,clean_release,6.0
+rattle,clean_release,5.8
+blood,clean_release,5.3
+rattle,clean_release,5.7
+blood,clean_release,5.3
+gpui,clean_release,97.8
+rune,clean_release,120.3
+rune,clean_release,154.6
+gpui,clean_release,100.2
+gpui,clean_release,102.7
+rune,clean_release,118.6

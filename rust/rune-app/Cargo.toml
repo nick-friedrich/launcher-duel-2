@@ -1,0 +1,17 @@
+[package]
+name = "launcher-rune"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+launcher-core = { path = "../core" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = [
+    # The defaults without the developer tools and what a launcher never uses (video, PDF, spelling, web).
+    "aat", "accessibility", "desktop-shell", "embedded-sans", "layer-effects", "metal-backend",
+    "partial-damage", "png", "retained-paint", "text-edit", "text-full", "virtual-list",
+] }
+
+[profile.release]
+strip = true
+
+[workspace]

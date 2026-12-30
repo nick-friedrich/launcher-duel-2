@@ -1,0 +1,28 @@
+/// `blood run check.main`: the same queries as the Rust and Rattle versions, for comparing results.
+namespace check
+
+const NAMES: [str; 65] = ["Activity Monitor", "AirPort Utility", "App Store", "Apps", "Audio MIDI Setup", "Automator", "Bluetooth File Exchange", "Books", "Calculator", "Calendar", "Chess", "Clock", "ColorSync Utility", "Console", "Contacts", "Dictionary", "Digital Color Meter", "Disk Utility", "FaceTime", "FindMy", "Font Book", "Freeform", "Games", "Grapher", "Home", "Image Capture", "Image Playground", "iPhone Mirroring", "Journal", "Magnifier", "Mail", "Maps", "Messages", "Migration Assistant", "Mission Control", "Music", "News", "Notes", "Passwords", "Phone", "Photo Booth", "Photos", "Podcasts", "Preview", "Print Center", "QuickTime Player", "Reminders", "Screen Sharing", "Screenshot", "Script Editor", "Shortcuts", "Siri", "Siri AI", "Stickies", "Stocks", "System Information", "System Settings", "Terminal", "TextEdit", "Time Machine", "Tips", "TV", "VoiceMemos", "VoiceOver Utility", "Weather"]
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let names: Vec<Vec<u32>> = []
+    for n in NAMES { names.push(search.chars(n)) }
+    let sum: u64 = 0
+    let letters = "abcdefghijklmnopqrstuvwxyz"
+    let start = std.perf.now_ns()
+    for a in 0..26u64 { for b in 0..26u64 { for c in 0..26u64 {
+        let q = "${letters[a..a + 1]}${letters[b..b + 1]}${letters[c..c + 1]}"
+        for i in search.search(names, q, 7) { sum = mix(sum, i + 1) }
+    } } }
+    let took = std.perf.now_ns() - start
+    let searched = sum
+    let out = ""
+    for a in 1..40u64 { for b in 1..40u64 { for op in ["+", "-", "*", "/", "%", "^"] {
+        let q = "$a.5$op($b-3)*2"
+        out.push("$q ${calc.calculate(q) ?? "none"}\n")
+    } } }
+    std.sys.Stdio.write_out("search $searched\n$out")?
+    std.sys.Stdio.eprintln("${took / 17576} ns per query")
+}
+
+@overflow(wrap)
+fn mix(sum: u64, x: u64) -> u64 { sum * 1099511628211 + x }

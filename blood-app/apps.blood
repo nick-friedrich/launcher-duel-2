@@ -1,0 +1,28 @@
+/// The installed applications.
+namespace apps
+
+pub struct App { name: str, path: str }
+
+/// Applications sorted by name. Blood's UI package loads the icons itself.
+pub fn installed() -> Vec<App> needs { std.sys.Fs, std.sys.Env } {
+    let found: Vec<App> = []
+    collect("/Applications", true, mut found)
+    collect("/System/Applications", true, mut found)
+    if std.sys.Env.var("HOME") is .Some(home) { collect("$home/Applications", true, mut found) }
+    found.sort_by { a, b => std.text.cmp(std.text.lower(a.name), std.text.lower(b.name)) }
+    let out: Vec<App> = []
+    for a in found { if out.is_empty() || out[out.len() - 1].name != a.name { out.push(App { name: a.name.clone(), path: a.path.clone() }) } }
+    out
+}
+
+fn collect(dir: str, deeper: bool, mut out: Vec<App>) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) catch { _ => return }
+    for e in entries {
+        let path = "$dir/${e.name}"
+        if e.name.ends_with(".app") {
+            out.push(App { name: e.name[0..e.name.len() - 4].clone(), path })
+        } else if deeper && (e.kind is .Dir || e.kind is .Symlink) {
+            collect(path, false, mut out)
+        }
+    }
+}

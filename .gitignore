@@ -1,0 +1,22 @@
+# Only what is listed here is published.
+/*
+!/.gitignore
+!/README.md
+!/LICENSE
+!/planted-bug.patch
+!/box.sb
+!/box-tests.sb
+!/rebuild.sh
+!/blood-app/
+!/rattle-app/
+!/rust/
+!/compare/
+!/measure/
+!/shared/
+out/
+target/
+bin/
+*.log
+.DS_Store
+/measure/measure
+/measure/results/.*

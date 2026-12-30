@@ -1,0 +1,11 @@
+--- a/blood-app/model.blood
++++ b/blood-app/model.blood
+@@ -122,7 +122,7 @@
+ pub fn Model.emoji_rows(m: Model) -> u64 { (m.items.len() + EMOJI_COLUMNS - 1) / EMOJI_COLUMNS }
+ 
+ /// Next item in a list, from the last back to the first.
+-fn next(picked: u64, count: u64) -> u64 requires picked < count ensures { r => r < count } { if picked + 1 < count { picked + 1 } else { 0 } }
++fn next(picked: u64, count: u64) -> u64 requires picked < count ensures { r => r < count } { if picked + 1 <= count { picked + 1 } else { 0 } }
+ fn previous(picked: u64, count: u64) -> u64 requires picked < count ensures { r => r < count } { if picked == 0 { count - 1 } else { picked - 1 } }
+ /// Moves in the emoji grid, which stops at its edges.
+ fn forward(picked: u64, by: u64, count: u64) -> u64 requires picked < count ensures { r => r < count } { if by < count - picked { picked + by } else { picked } }

@@ -1,0 +1,47 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Rattle.pick.crate.needs use
+  next-overflow_add-picked-goal,
+  next-overflow_add-result-goal,
+  next-returns-goal,
+  previous-overflow_sub-result-goal,
+  previous-overflow_sub-result-else-picked-gt0-goal,
+  previous-returns-goal,
+  forward-overflow_sub-count-goal,
+  forward-overflow_add-result-goal,
+  forward-returns-goal,
+  back-overflow_sub-result-goal,
+  back-returns-goal
+
+pub next-overflow_add-picked {𝓁} : next-overflow_add-picked-goal {𝓁}
+next-overflow_add-picked known = grind_qf
+
+pub next-overflow_add-result {𝓁} : next-overflow_add-result-goal {𝓁}
+next-overflow_add-result known = grind_qf
+
+pub next-returns {𝓁} : next-returns-goal {𝓁}
+next-returns known = grind_qf
+
+pub previous-overflow_sub-result {𝓁} : previous-overflow_sub-result-goal {𝓁}
+previous-overflow_sub-result known = grind_qf
+
+pub previous-overflow_sub-result-else-picked-gt0 {𝓁} : previous-overflow_sub-result-else-picked-gt0-goal {𝓁}
+previous-overflow_sub-result-else-picked-gt0 known = grind_qf
+
+pub previous-returns {𝓁} : previous-returns-goal {𝓁}
+previous-returns known = grind_qf
+
+pub forward-overflow_sub-count {𝓁} : forward-overflow_sub-count-goal {𝓁}
+forward-overflow_sub-count known = grind_qf
+
+pub forward-overflow_add-result {𝓁} : forward-overflow_add-result-goal {𝓁}
+forward-overflow_add-result known = grind_qf
+
+pub forward-returns {𝓁} : forward-returns-goal {𝓁}
+forward-returns known = grind_qf
+
+pub back-overflow_sub-result {𝓁} : back-overflow_sub-result-goal {𝓁}
+back-overflow_sub-result known = grind_qf
+
+pub back-returns {𝓁} : back-returns-goal {𝓁}
+back-returns known = grind_qf

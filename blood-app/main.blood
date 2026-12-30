@@ -1,0 +1,180 @@
+/// A small launcher: apps, calculator, clipboard history and emoji.
+namespace launcher
+
+pub enum Msg { Query(str), Toggle, Escape, Enter, Step { right: i64, down: i64 }, Click(u64), Focus { on: bool }, Scroll { by: f32 }, Poll, Quit }
+
+pub struct State {
+    m: model.Model
+    board: clipboard.Clipboard
+    shown: bool = false
+    /// About to be shown, once the screen with the mouse pointer is known.
+    opening: bool = false
+    /// The panel has been the key window since it was last shown.
+    focused: bool = false
+    /// The window's height, and how fast it is changing.
+    height: f32
+    speed: f32 = 0.0
+    last_frame: u64 = 0
+    /// How far the emoji grid is scrolled.
+    scroll: f32 = 0.0
+    screen: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 }
+}
+
+/// ⌃⌥B
+const HOTKEY: u32 = 1
+const KEY_B: u32 = 11
+const TOP: f32 = 190.0
+
+/// macOS counts from the bottom of the screen.
+fn State.origin(s: State) -> ui.app.Point {
+    ui.app.Point.new(s.screen.x + (s.screen.w - model.WIDTH) / 2.0, s.screen.y + s.screen.h - TOP - s.height)
+}
+
+fn field() -> ui.Id { ui.key("root").child("bar").child("q") }
+
+fn State.show(mut s: State) {
+    s.m.switch(.Apps, s.board.clips)
+    s.height = s.m.height()
+    s.speed = 0.0
+    s.scroll = 0.0
+    s.shown = true
+    s.opening = true
+    s.focused = false
+}
+
+fn State.apply(mut s: State, outcome: model.Outcome, mut cmds: ui.Cmds<Msg>) {
+    match outcome {
+        .Stay => {}
+        .Switched => { s.scroll = 0.0; cmds.focus(field()) }
+        .Hide => s.shown = false
+    }
+}
+
+/// Keeps the picked emoji in view.
+fn State.reveal(mut s: State) {
+    if !(s.m.mode is .Emoji) { return }
+    let top = (s.m.picked / model.EMOJI_COLUMNS).to_f32() * model.EMOJI_ROW_HEIGHT
+    let view = model.EMOJI_ROWS.to_f32() * model.EMOJI_ROW_HEIGHT
+    if top < s.scroll { s.scroll = top }
+    if top + model.EMOJI_ROW_HEIGHT > s.scroll + view { s.scroll = top + model.EMOJI_ROW_HEIGHT - view }
+}
+
+fn State.scroll_by(mut s: State, by: f32) {
+    let most = s.m.emoji_rows().to_f32() * model.EMOJI_ROW_HEIGHT - model.EMOJI_ROWS.to_f32() * model.EMOJI_ROW_HEIGHT
+    s.scroll = std.num.clamp(s.scroll + by, 0.0, if most > 0.0 { most } else { 0.0 })
+}
+
+fn State.enter(mut s: State, mut cmds: ui.Cmds<Msg>) needs { mac.ObjC, ui.desktop.Host } {
+    let (outcome, action) = s.m.activate(s.board.clips)
+    match action {
+        .Nothing => {}
+        .Open(path) => mac.open(path)
+        .CopyText(text) => mac.copy_text(text)
+        .CopyClip(i) => s.board.put_back(s.m.clips[i])
+    }
+    s.apply(outcome, mut cmds)
+}
+
+fn on(mut s: State, move msg: Msg, mut cmds: ui.Cmds<Msg>) needs { mac.ObjC, ui.desktop.Host } {
+    match move msg {
+        .Query(q) => { s.m.set_query(q); s.scroll = 0.0 }
+        .Toggle => if s.shown { s.shown = false } else { s.show(); cmds.focus(field()) }
+        .Escape => { let o = s.m.back(s.board.clips); s.apply(o, mut cmds) }
+        .Enter => s.enter(mut cmds)
+        .Step { right, down } => { s.m.step(right, down); s.reveal() }
+        .Click(i) => { s.m.picked = i; s.enter(mut cmds) }
+        .Focus { on } => {
+            if on { s.focused = true } else if s.focused { s.focused = false; s.shown = false }
+        }
+        .Scroll { by } => s.scroll_by(by)
+        .Poll => s.board.poll()
+        .Quit => cmds.quit()
+    }
+}
+
+/// The spring from the Rust apps: stiffness 438.65, damping 41.89, so critically damped.
+const OMEGA: f32 = 20.944
+
+fn State.settled(s: State) -> bool { s.height == s.m.height() }
+
+fn State.animate(mut s: State, now: u64) {
+    let target = s.m.height()
+    if s.settled() { s.last_frame = 0; return }
+    let dt = if s.last_frame == 0 { 1.0 / 120.0 } else { std.num.min((now - s.last_frame).to_f32() / 1000000000.0, 0.05) }
+    s.last_frame = now
+    let away = s.height - target
+    let push = s.speed + OMEGA * away
+    let fade = (-OMEGA * dt).exp()
+    s.height = target + (away + push * dt) * fade
+    s.speed = (push - OMEGA * (away + push * dt)) * fade
+    if (s.height - target).abs() < 0.25 && s.speed.abs() < 1.0 { s.height = target; s.speed = 0.0 }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, mac.ObjC, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host } { play() }
+}
+
+fn play() -> u8 needs { ui.WindowHost, mac.ObjC, ui.desktop.Host, std.sys.Host } {
+    let args = std.os.args()
+    let show = args.contains("--show")
+    let home = try { std.path.parent(std.sys.Process.self_path()?)? } catch { _ => "." }
+    let emoji = std.sys.Fs.read_text("$home/emoji.tsv") catch { _ => {
+        std.sys.Stdio.eprintln("emoji.tsv has to be next to the program")
+        return 1
+    } }
+    let board = if std.sys.Env.var("LAUNCHER_DEMO").is_some() { clipboard.demo() } else { clipboard.watch() }
+    let m = model.new(apps.installed(), emoji)
+    let s = State { height: m.height(), m: move m, board: move board }
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    let ready = false
+    while turn(mut r, mut s) {
+        if !ready {
+            ready = r.with_window(ui.app.MAIN) { mut w =>
+                let _ = w.set_dock_icon_visible(false)
+                let _ = w.register_hotkey(HOTKEY, KEY_B, ui.Mods { ctrl: true, opt: true })
+                let _ = w.set_glass(ui.GlassKnobs.glass(.Regular, 24.0))
+            }
+            if ready && show { let _ = r.send(mut s, ui.app.MAIN, .Toggle, { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) }) }
+        }
+        let _ = r.with_window(ui.app.MAIN) { mut w =>
+            upload(mut s.board, mut w)
+            if s.opening {
+                if w.display_at_pointer() is .Some(d) { s.screen = d.frame_rect() }
+                s.opening = false
+            }
+        }
+        if s.shown { s.animate(std.perf.now_ns()) }
+    }
+    0
+}
+
+/// One round of events, updates and drawing.
+fn turn(mut r: ui.app.Runner<ui.app.Main, Msg>, mut s: State) -> bool needs { ui.WindowHost, mac.ObjC, ui.desktop.Host } {
+    r.next(mut s,
+        { s, mut sh =>
+            sh.window_with(ui.app.MAIN, "Launcher Blood", ui.app.WindowSpec {
+                kind: .FloatingPanel {
+                    size: ui.app.Size.new(model.WIDTH, s.height)
+                    origin: .Some(s.origin())
+                    visible: s.shown && !s.opening
+                }
+            })
+            sh.on_change { w => .Focus { on: w.focused } }
+            sh.on_quit(.Quit)
+            sh.every("clipboard", std.time.millis(400), .Poll)
+            if s.shown && (s.opening || !s.settled()) { sh.frame() }
+        },
+        { _id, s, mut v => view.draw(s, mut v) },
+        { mut s, move msg, mut cmds => on(mut s, move msg, mut cmds) })
+}
+
+/// Hands new pictures to the graphics card.
+fn upload(mut b: clipboard.Clipboard, mut w: ui.Window) needs { ui.WindowHost } {
+    for i in 0..b.pictures.len() {
+        if b.pictures[i].pixels.is_empty() { continue }
+        let pixels = std.mem.take(mut b.pictures[i].pixels)
+        b.pictures[i].texture = w.upload_image(pixels, b.pictures[i].w, b.pictures[i].h)
+    }
+}

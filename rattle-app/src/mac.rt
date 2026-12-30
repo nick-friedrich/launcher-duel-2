@@ -1,0 +1,132 @@
+//! macOS from Rattle: Objective-C messages, one declaration per shape, and nothing else foreign.
+#![dialect(Rust)]
+use std::ffi::{c_char, c_void};
+
+pub type Id = *mut c_void;
+pub const NIL: Id = 0 as Id;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Point { pub x: f64, pub y: f64 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Rect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct HotKeyId { pub signature: u32, pub id: u32 }
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct EventType { pub class: u32, pub kind: u32 }
+
+unsafe extern "C" {
+    fn objc_getClass(name: *const c_char) -> Id;
+    fn sel_registerName(name: *const c_char) -> Id;
+    fn objc_allocateClassPair(parent: Id, name: *const c_char, extra: usize) -> Id;
+    fn objc_registerClassPair(class: Id);
+    pub fn objc_autoreleasePoolPush() -> Id;
+    pub fn objc_autoreleasePoolPop(pool: Id);
+    fn strlen(text: *const c_char) -> usize;
+
+    #[link_name = "class_addMethod"]
+    pub fn add_plain(class: Id, sel: Id, code: extern "C" fn(Id, Id, Id), types: *const c_char) -> bool;
+    #[link_name = "class_addMethod"]
+    pub fn add_answer(class: Id, sel: Id, code: extern "C" fn(Id, Id) -> bool, types: *const c_char) -> bool;
+    #[link_name = "class_addMethod"]
+    pub fn add_draw(class: Id, sel: Id, code: extern "C" fn(Id, Id, Rect), types: *const c_char) -> bool;
+    #[link_name = "class_addMethod"]
+    pub fn add_command(class: Id, sel: Id, code: extern "C" fn(Id, Id, Id, Id, Id) -> bool, types: *const c_char) -> bool;
+
+    #[link_name = "objc_msgSend"]
+    pub fn send(to: Id, sel: Id) -> Id;
+    #[link_name = "objc_msgSend"]
+    pub fn send_id(to: Id, sel: Id, a: Id) -> Id;
+    #[link_name = "objc_msgSend"]
+    pub fn send_id2(to: Id, sel: Id, a: Id, b: Id) -> Id;
+    #[link_name = "objc_msgSend"]
+    pub fn send_id3(to: Id, sel: Id, a: Id, b: Id, c: Id) -> Id;
+    #[link_name = "objc_msgSend"]
+    pub fn send_int(to: Id, sel: Id, a: i64) -> Id;
+    #[link_name = "objc_msgSend"]
+    pub fn send_bool(to: Id, sel: Id, a: bool) -> Id;
+    #[link_name = "objc_msgSend"]
+    pub fn send_f64(to: Id, sel: Id, a: f64) -> Id;
+    #[link_name = "objc_msgSend"]
+    pub fn send_f64s(to: Id, sel: Id, a: f64, b: f64) -> Id;
+    #[link_name = "objc_msgSend"]
+    pub fn send_rect(to: Id, sel: Id, a: Rect) -> Id;
+    #[link_name = "objc_msgSend"]
+    pub fn send_point(to: Id, sel: Id, a: Point) -> Id;
+    #[link_name = "objc_msgSend"]
+    pub fn send_rect_bool(to: Id, sel: Id, a: Rect, b: bool) -> Id;
+    #[link_name = "objc_msgSend"]
+    fn send_text(to: Id, sel: Id, a: *const c_char) -> Id;
+    #[link_name = "objc_msgSend"]
+    pub fn get_int(to: Id, sel: Id) -> i64;
+    #[link_name = "objc_msgSend"]
+    pub fn get_bool(to: Id, sel: Id) -> bool;
+    #[link_name = "objc_msgSend"]
+    pub fn get_f64(to: Id, sel: Id) -> f64;
+    #[link_name = "objc_msgSend"]
+    pub fn get_rect(to: Id, sel: Id) -> Rect;
+    #[link_name = "objc_msgSend"]
+    pub fn get_point(to: Id, sel: Id) -> Point;
+    #[link_name = "objc_msgSend"]
+    pub fn point_from(to: Id, sel: Id, p: Point, view: Id) -> Point;
+    #[link_name = "objc_msgSend"]
+    fn get_text(to: Id, sel: Id) -> *const c_char;
+    #[link_name = "objc_msgSend"]
+    pub fn rounded(to: Id, sel: Id, r: Rect, x: f64, y: f64) -> Id;
+    #[link_name = "objc_msgSend"]
+    pub fn draw_image(to: Id, sel: Id, into: Rect, from: Rect, how: u64, alpha: f64, flipped: bool, hints: Id);
+    #[link_name = "objc_msgSend"]
+    pub fn draw_text(to: Id, sel: Id, into: Rect, with: Id);
+    #[link_name = "objc_msgSend"]
+    pub fn init_window(to: Id, sel: Id, r: Rect, style: u64, backing: u64, later: bool) -> Id;
+    #[link_name = "objc_msgSend"]
+    pub fn timer(to: Id, sel: Id, every: f64, target: Id, call: Id, info: Id, repeats: bool) -> Id;
+
+    pub fn GetApplicationEventTarget() -> Id;
+    pub fn RegisterEventHotKey(code: u32, mods: u32, id: HotKeyId, target: Id, options: u32, out: &mut Id) -> i32;
+    pub fn InstallEventHandler(target: Id, code: extern "C" fn(Id, Id, Id) -> i32, n: u64, types: &EventType, data: Id, out: *mut Id) -> i32;
+}
+
+/// Calls `f` with the text ending in a zero byte, as C wants it.
+fn with_c<R, F: FnOnce(*const c_char) -> R>(text: &str, f: F) -> R {
+    let mut bytes: Vec<u8> = Vec::with_capacity(text.len() + 1);
+    bytes.extend_from_slice(text.as_bytes());
+    bytes.push(0);
+    f(bytes.as_ptr() as *const c_char)
+}
+
+pub fn class(name: &str) -> Id { with_c(name, |n| unsafe { objc_getClass(n) }) }
+pub fn sel(name: &str) -> Id { with_c(name, |n| unsafe { sel_registerName(n) }) }
+pub fn ns(text: &str) -> Id { with_c(text, |t| unsafe { send_text(class("NSString"), sel("stringWithUTF8String:"), t) }) }
+
+pub fn text(string: Id) -> String {
+    if string == NIL { return String::new(); }
+    unsafe {
+        let start = get_text(string, sel("UTF8String"));
+        if start as usize == 0 { return String::new(); }
+        let bytes = std::slice::from_raw_parts(start as *const u8, strlen(start));
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
+/// `[[class alloc] init]`
+pub fn new(name: &str) -> Id { unsafe { send(class(name), sel("new")) } }
+pub fn retain(it: Id) -> Id { unsafe { send(it, sel("retain")) } }
+
+/// A class of our own. `methods` adds what it answers.
+pub fn subclass<F: FnOnce(Id)>(parent: &str, name: &str, methods: F) -> Id {
+    let made = with_c(name, |n| unsafe { objc_allocateClassPair(class(parent), n, 0) });
+    methods(made);
+    unsafe { objc_registerClassPair(made) };
+    made
+}
+
+pub fn types(text: &'static [u8]) -> *const c_char { text.as_ptr() as *const c_char }
+
+pub fn white(alpha: f64) -> Id { unsafe { send_f64s(class("NSColor"), sel("colorWithWhite:alpha:"), 1.0, alpha) } }

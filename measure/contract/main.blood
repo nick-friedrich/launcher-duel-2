@@ -1,0 +1,7 @@
+namespace contract
+fn next(picked: u64, count: u64) -> u64 requires picked < count ensures { r => r < count } { if picked + 1 <= count { picked + 1 } else { 0 } }
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let count = std.perf.now_ns() % 1 + 1
+    let r = next(0, count)
+    std.sys.Stdio.eprintln("next(0, $count) = $r")
+}

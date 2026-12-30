@@ -1,0 +1,37 @@
+/// `blood run shots.main DIR`: draws the launcher without a window and saves pictures of it.
+namespace shots
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, mac.ObjC, ui.desktop.DesktopSys, ui.desktop.Host.Live, std.sys.Host } { play() }
+}
+
+fn play() -> u8 needs { ui.WindowHost, mac.ObjC, ui.desktop.Host, std.sys.Host } {
+    let dir = std.os.args()[0].clone()
+    let emoji = std.sys.Fs.read_text("emoji.tsv") catch { _ => return 1 }
+    let m = model.new(apps.installed(), emoji)
+    let s = launcher.State { height: m.height(), m: move m, board: clipboard.demo() }
+    let r = ui.app.Runner.open_headless<ui.app.Main, launcher.Msg>(.Retina2x)
+    defer r.close()
+    r.set_quit_policy(.Explicit)
+    s.show()
+    let scenes: [str; 6] = ["apps", "search", "calc", "clipboard", "emoji", "emoji-down"]
+    for i in 0..scenes.len() {
+        match i {
+            0 => {}
+            1 => s.m.set_query("set")
+            2 => s.m.set_query("1920*1080/3")
+            3 => s.m.switch(.Clipboard, s.board.clips)
+            4 => s.m.switch(.Emoji, [])
+            _ => { for _k in 0..12u64 { s.m.step(0, 1); s.reveal() } }
+        }
+        s.height = s.m.height()
+        for _t in 0..12u64 {
+            r.invalidate_all()
+            r.wake_now()
+            let _ = launcher.turn(mut r, mut s)
+            let _ = r.with_window(ui.app.MAIN) { mut w => launcher.upload(mut s.board, mut w) }
+        }
+        let _ = r.with_window(ui.app.MAIN) { mut w => let _ = w.screenshot("$dir/${scenes[i]}.png") }
+    }
+    0
+}
